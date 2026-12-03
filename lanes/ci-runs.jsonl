@@ -88,3 +88,8 @@
 {"t":"2026-11-20T21:21Z","sha":"d9c94ff","event":"check_suite.completed","result":"no failures"}
 {"t":"2026-11-22T00:30Z","sha":"d9c94ff","event":"check_suite.completed","result":"no failures"}
 {"t":"2026-11-23T03:52Z","sha":"d9c94ff","event":"check_suite.completed","result":"no failures"}
+{"t":"2026-11-26T22:28Z","sha":"f2291ff","event":"check_suite.completed","result":"no failures","note":"scratchpad was reset; earlier logs live on the -state branch"}
+{"t":"2026-11-27T23:38Z","sha":"f2291ff","event":"check_suite.completed","result":"no failures"}
+{"t":"2026-11-29T03:50Z","sha":"f2291ff","event":"check_suite.completed","result":"no failures"}
+{"t":"2026-11-30T13:41Z","sha":"f2291ff","event":"check_suite.completed","result":"no failures"}
+{"t":"2026-12-01T21:05Z","sha":"f2291ff","event":"check_suite.completed","result":"no failures"}
