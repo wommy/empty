@@ -154,6 +154,11 @@ type crashCase struct {
 	// wrap, when set, puts a runner of the case's own between the endpoint
 	// and the pool (a fault the op needs; TestDestroyNeverHitsAReplacedDataset)
 	wrap func(zfs.Runner) zfs.Runner
+	// reshareVaries: on a real pool the op's in-call re-share (endpoint.go
+	// PublishFileExport) runs only when the export table lags, so its
+	// uninterrupted call count can differ between runs. A run that makes
+	// fewer calls than a crash point is then not a failure there.
+	reshareVaries bool
 }
 
 const cmib = 1 << 20
@@ -252,7 +257,7 @@ var crashCases = []crashCase{
 			snapOf("s", "src")),
 		op: createOp(endpoint.CreateVolumeRequest{Name: "r", SourceSnapshotID: "src@s",
 			NFS: &endpoint.NFSExport{Clients: []string{"10.20.0.0/24"}, Mode: u32(0o700)}})},
-	{name: "publish", nfs: true,
+	{name: "publish", nfs: true, reshareVaries: true,
 		setup: mk(endpoint.CreateVolumeRequest{Name: "v"}),
 		op: func(ctx context.Context, ep *endpoint.Endpoint) error {
 			_, err := ep.PublishFileExport(ctx, "v", "10.0.0.1", false)
@@ -419,12 +424,18 @@ func runCrash(t *testing.T, c crashCase, r crashRun) (state string, n, settles i
 	case r.at < 0 && err != nil:
 		t.Fatalf("uninterrupted run: %v", err)
 	case r.at >= 0 && !fr.crashed:
-		t.Fatalf("op made only %d mutating calls, never reached call %d", fr.count(), r.at)
+		if !(c.reshareVaries && h.sim == nil && err == nil) {
+			t.Fatalf("op made only %d mutating calls, never reached call %d", fr.count(), r.at)
+		}
+		t.Logf("crash point %d not reached: the op finished in %d mutating calls (its in-call re-share is timing-dependent on a real pool); checking its end state as is", r.at, fr.count())
+		if twice {
+			return "", fr.count(), fr.settled(), false
+		}
 	case twice && !fr.twice:
 		return "", fr.count(), fr.settled(), false
 	}
 	// restart and retry, as the CO would
-	if r.at >= 0 {
+	if fr.crashed {
 		retry := crashEndpoint(t, h, h.Z.Runner, c.late)
 		for i := 0; i < 3; i++ {
 			if err = c.op(ctx, retry); err == nil {
