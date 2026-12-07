@@ -59,6 +59,12 @@ type NFSClient struct {
 	// crossmnt: the line exports the mounts below its path too
 	// (nfs-utils cache.c path_matches, lookup_export).
 	crossmnt bool
+	// dormant marks a line after one mountd's export_read stops at
+	// (exports.c:116 exp[512], nfslib.h:85 e_path, the '-' client at
+	// exports.c:150-161, export.c:122): mountd does not serve it now, but
+	// the grant stays configured and returns once that line goes, so it
+	// counts as a grant, not as served.
+	dormant bool
 }
 
 func (c NFSClient) mode() string {
@@ -288,13 +294,26 @@ type Etab map[string][]NFSClient
 // Every line is read, whatever its length: the file is in memory already,
 // and a line cut or dropped (as bufio.Scanner's limit did, silently, to
 // every line after it) would make a served export read as absent.
+//
+// mountd itself stops reading at the first line it cannot parse: a token
+// that fills its buffer, or a '-' client (below). Those lines and every
+// line after them are kept but marked dormant: mountd does not serve them,
+// so serves ignores them, but they stay configured and count everywhere
+// else, since the grant returns once the stopping line is gone.
 func ParseEtab(b []byte) Etab {
 	t := Etab{}
+	stopped := false
 	for line := range strings.Lines(string(b)) {
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		path, rest, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
+		}
+		if !mountdTokenFits(path, etabPathTokSize) || !mountdTokenFits(rest, etabClientTokSize) {
+			// mountd's xgettok returns -1 for a token that fills its buffer,
+			// getexportent fails, and export_read stops reading the etab
+			// (exports.c:116, 940-945, xio.c xgettok, export.c:122).
+			stopped = true
 		}
 		host, opts, ok := strings.Cut(rest, "(")
 		if !ok {
@@ -303,8 +322,8 @@ func ParseEtab(b []byte) Etab {
 		if strings.HasPrefix(host, "-") {
 			// mountd's getexportent reads a '-' client as default options,
 			// fails on the "(", and export_read stops reading the etab
-			// (exports.c:150-161, export.c:122): nothing after this line is served.
-			break
+			// (exports.c:150-161, export.c:122).
+			stopped = true
 		}
 		c := NFSClient{Host: strings.ToLower(host)}
 		switch opts[:strings.IndexAny(opts+",", ",)")] {
@@ -315,10 +334,47 @@ func ParseEtab(b []byte) Etab {
 			c.unknownMode = true
 		}
 		c.broad, c.crossmnt = etabOptions(strings.TrimSuffix(opts, ")"), c.ReadOnly)
+		c.dormant = stopped
 		path = unescapeOctal(path)
 		t[path] = append(t[path], c)
 	}
 	return t
+}
+
+// Buffer sizes mountd reads the etab's tokens into: the client token
+// (exports.c:116, char exp[512]) and the path (nfslib.h:85, e_path
+// [NFS_MAXPATHLEN+1], passed by getpath at exports.c:940-945).
+const (
+	etabClientTokSize = 512
+	etabPathTokSize   = 1024 + 1
+)
+
+// mountdTokenFits reports whether mountd's xgettok (nfsref exports.go, xio.c)
+// reads tok, which runs to the first space or tab, into a buffer of size
+// bytes. It replays xgettok: double quotes toggle and are dropped, each other
+// byte is appended, and a \ooo that just completed collapses to one byte. The
+// loop ends once the token is size bytes long, and a token still at size is
+// refused (-1), so this is false when bytes remain or the token filled the
+// buffer exactly.
+func mountdTokenFits(tok string, size int) bool {
+	if i := strings.IndexAny(tok, " \t"); i >= 0 {
+		tok = tok[:i]
+	}
+	oct := func(c byte) bool { return c >= '0' && c <= '7' }
+	buf := make([]byte, 0, len(tok))
+	for i := 0; i < len(tok) && len(buf) < size; i++ {
+		if tok[i] == '"' {
+			continue
+		}
+		buf = append(buf, tok[i])
+		n := len(buf)
+		if n >= 4 && buf[n-4] == '\\' && oct(buf[n-3]) && oct(buf[n-2]) && oct(buf[n-1]) {
+			if v := int(buf[n-3]-'0')*64 + int(buf[n-2]-'0')*8 + int(buf[n-1]-'0'); v < 256 {
+				buf = append(buf[:n-4], byte(v))
+			}
+		}
+	}
+	return len(buf) < size
 }
 
 // etabOptions checks an etab option list against what exportfs writes for
@@ -452,6 +508,11 @@ func (t Etab) serves(path string, c NFSClient) bool {
 	}
 	own := false
 	for _, x := range t[path] {
+		if x.dormant {
+			// mountd never reads this line (ParseEtab), so it neither
+			// serves c nor shadows a line that does
+			continue
+		}
 		cls := etabClass(x.Host)
 		if p, ok := x.prefix(); ok && cls == "subnet" && p == want && !own {
 			if x.unknownMode || x.broad || x.ReadOnly != c.ReadOnly {

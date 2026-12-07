@@ -581,36 +581,117 @@ func TestExportConverges(t *testing.T) {
 	}
 }
 
-// TestParseEtabStopsAtDashClient: mountd's getexportent reads a '-' client
-// as default options, fails on the "(", and export_read stops reading the
-// etab, so the lines after it are never served. ParseEtab keeps the lines
-// before it and drops that line and everything after.
-func TestParseEtabStopsAtDashClient(t *testing.T) {
+// etabClientOfLen is a client token of exactly n bytes, "10.0.0.0/20(ro...)":
+// a ro export whose option list is padded with sync and acl.
+func etabClientOfLen(n int) string {
+	const head = "10.0.0.0/20(ro"
+	rem := n - len(head) - 1 // less the ")"
+	for k := 0; k < 5; k++ {
+		if r := rem - 4*k; r >= 0 && r%5 == 0 {
+			return head + strings.Repeat(",sync", r/5) + strings.Repeat(",acl", k) + ")"
+		}
+	}
+	panic("no padding")
+}
+
+// checkDormant holds ParseEtab to the dormant contract for etab. Every line
+// is kept: hosts are the clients of p in file order, and each dormant one
+// (a line after mountd's export_read stops) is not served, while the live
+// ones, live, are. kept counts the live exports, which must be what mountd
+// serves.
+func checkDormant(t *testing.T, etab, p string, hosts, live []string, kept int) {
+	t.Helper()
+	e := ParseEtab([]byte(etab))
+	var got, gotLive []string
+	for _, c := range e[p] {
+		got = append(got, c.Host)
+		if !c.dormant {
+			gotLive = append(gotLive, c.Host)
+			continue
+		}
+		if e.serves(p, c) {
+			t.Errorf("dormant %s(%s) is served", c.Host, c.mode())
+		}
+		// Lookup matches subnet entries only (a bare address never matches)
+		if strings.Contains(c.Host, "/") {
+			if _, ok := e.Lookup(p, c.Host); !ok {
+				t.Errorf("dormant %s is not kept: Lookup misses it", c.Host)
+			}
+		}
+	}
+	if !slices.Equal(got, hosts) {
+		t.Fatalf("%s: ParseEtab hosts %v, want %v", p, got, hosts)
+	}
+	if !slices.Equal(gotLive, live) {
+		t.Fatalf("%s: live hosts %v, want %v", p, gotLive, live)
+	}
+	total := 0
+	for _, cs := range e {
+		for _, c := range cs {
+			if !c.dormant {
+				total++
+			}
+		}
+	}
+	if total != kept {
+		t.Fatalf("ParseEtab keeps %d live exports, want %d", total, kept)
+	}
+	if n := len(nfsref.LoadEtab(etab, nil).Exports()); n != total {
+		t.Fatalf("mountd serves %d exports, ParseEtab keeps %d live", n, total)
+	}
+}
+
+// TestParseEtabMarksDormantAfterOversizeToken: mountd reads a client token
+// into char exp[512] and a path into e_path[1025] with xgettok, which
+// returns -1 for a token that fills its buffer. getexportent then fails and
+// export_read stops reading the etab: the stopping line and every line after
+// it are dormant.
+func TestParseEtabMarksDormantAfterOversizeToken(t *testing.T) {
+	const p = "/tank/v/a"
+	const keep = p + "\t10.0.0.1(ro)\n"
+	long := "/" + strings.Repeat("a", 1023) // 1024 bytes: fits
+	c511 := etabClientOfLen(511)
+	// two \163 escapes for "s" add 6 raw bytes: 517 raw, 511 decoded
+	escaped := strings.Replace(c511, ",sync", `,\163ync`, 2)
+	for _, tc := range []struct {
+		name, etab string
+		hosts      []string // clients of p, dormant ones included
+		live       []string // clients of p that mountd serves
+		kept       int      // live exports, all paths
+	}{
+		{"client of 511 bytes is kept", keep + p + "\t" + c511 + "\n", []string{"10.0.0.1", "10.0.0.0/20"}, []string{"10.0.0.1", "10.0.0.0/20"}, 2},
+		{"client of 512 bytes stops", keep + p + "\t" + etabClientOfLen(512) + "\n" + p + "\t10.0.0.2(ro)\n", []string{"10.0.0.1", "10.0.0.0/20", "10.0.0.2"}, []string{"10.0.0.1"}, 1},
+		// a line without "(" is skipped (as before), but a stop on it
+		// still makes the lines after it dormant
+		{"client of 512 bytes without options stops", keep + p + "\t" + strings.Repeat("0", 512) + "\n" + p + "\t10.0.0.2(ro)\n", []string{"10.0.0.1", "10.0.0.2"}, []string{"10.0.0.1"}, 1},
+		{"escape decoding to 511 bytes is kept", keep + p + "\t" + escaped + "\n", []string{"10.0.0.1", "10.0.0.0/20"}, []string{"10.0.0.1", "10.0.0.0/20"}, 2},
+		{"escape whose digits fill the buffer stops", keep + p + "\t" + strings.Repeat("0", 509) + `\101(ro)` + "\n" + p + "\t10.0.0.2(ro)\n", []string{"10.0.0.1", strings.Repeat("0", 509) + `\101`, "10.0.0.2"}, []string{"10.0.0.1"}, 1},
+		{"path of 1024 bytes is kept", long + "\t10.0.0.3(ro)\n" + keep, []string{"10.0.0.1"}, []string{"10.0.0.1"}, 2},
+		{"path of 1025 bytes stops", keep + "/" + strings.Repeat("a", 1024) + "\t10.0.0.3(ro)\n" + p + "\t10.0.0.4(ro)\n", []string{"10.0.0.1", "10.0.0.4"}, []string{"10.0.0.1"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkDormant(t, tc.etab, p, tc.hosts, tc.live, tc.kept)
+		})
+	}
+}
+
+// TestParseEtabMarksDormantAfterDashClient: mountd's getexportent reads a '-'
+// client as default options, fails on the "(", and export_read stops reading
+// the etab, so that line and the lines after it are dormant.
+func TestParseEtabMarksDormantAfterDashClient(t *testing.T) {
 	const p = "/tank/v/a"
 	for _, tc := range []struct {
 		name, etab string
-		hosts      []string // served clients, as ParseEtab keeps them
+		hosts      []string
+		live       []string
+		kept       int
 	}{
-		{"default options", p + "\t10.0.0.1(ro)\n" + p + "\t-()\n" + p + "\t10.0.0.2(rw)\n", []string{"10.0.0.1"}},
-		{"default options with list", p + "\t10.0.0.1(ro)\n" + p + "\t-x(rw)\n" + "/tank/other\t10.0.0.3(rw)\n", []string{"10.0.0.1"}},
-		{"dash first", p + "\t-(ro)\n" + p + "\t10.0.0.4(ro)\n", nil},
+		{"default options", p + "\t10.0.0.1(ro)\n" + p + "\t-()\n" + p + "\t10.0.0.2(rw)\n", []string{"10.0.0.1", "-", "10.0.0.2"}, []string{"10.0.0.1"}, 1},
+		{"default options with list", p + "\t10.0.0.1(ro)\n" + p + "\t-x(rw)\n" + "/tank/other\t10.0.0.3(rw)\n", []string{"10.0.0.1", "-x"}, []string{"10.0.0.1"}, 1},
+		{"dash first", p + "\t-(ro)\n" + p + "\t10.0.0.4(ro)\n", []string{"-", "10.0.0.4"}, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := ParseEtab([]byte(tc.etab))
-			var got []string
-			for _, c := range e[p] {
-				got = append(got, c.Host)
-			}
-			if !slices.Equal(got, tc.hosts) {
-				t.Fatalf("%s: ParseEtab hosts %v, want %v", p, got, tc.hosts)
-			}
-			total := 0
-			for _, cs := range e {
-				total += len(cs)
-			}
-			if n := len(nfsref.LoadEtab(tc.etab, nil).Exports()); n != total {
-				t.Fatalf("mountd serves %d exports, ParseEtab keeps %d", n, total)
-			}
+			checkDormant(t, tc.etab, p, tc.hosts, tc.live, tc.kept)
 		})
 	}
 }
