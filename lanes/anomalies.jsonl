@@ -105,3 +105,5 @@
 {"t":"2026-12-03T02:30Z","id":"A-crash-publish-reshare-count","sev":"low","what":"real-zfs-full publish crash sweep: uninterrupted run took the timing-dependent in-call reshare (2 calls), crash runs 1; test assumed fixed count","run":47017758191,"status":"test fix pushed 3fbe65a"}
 {"t":"2026-12-07T13:22Z","id":"A-etab-exptoken-512","sev":"med","what":"hit by nightly FuzzNFSEtabParse: client token >=512 bytes stops mountd export_read; ParseEtab kept later lines","run":47829355413,"status":"fixing (daemon-side mirror, also path 1025)"}
 {"t":"2026-12-07T14:00Z","id":"A-etab-exptoken-512","status":"fix pushed 516a576 (dormant lines: serves skips, grants count; also converts dash-client break)"}
+{"t":"2026-12-07T13:35Z","id":"A-etab-exptoken-512","status":"resolved; PR CI green on 516a576"}
+{"t":"2026-12-08T14:50Z","id":"A-lock-wait-timer-preempt","sev":"low","what":"real-zfs-full: uncontended lock refused when goroutine descheduled past LockWait before Acquire","run":48080664330,"status":"fix pushed 3179d1f"}
