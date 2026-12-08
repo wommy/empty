@@ -473,11 +473,22 @@ func (e *Endpoint) lock(ctx context.Context, keys ...string) (func(), error) {
 		}
 		return nil, errorf(Aborted, "operation pending on %v%s", keys, e.pending(keys, 0))
 	}
-	ctx, cancel := context.WithTimeout(ctx, wait)
+	parent := ctx
+	waitCtx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
 	start := time.Now()
-	release, err := e.locks.Acquire(ctx, keys...)
+	release, err := e.locks.Acquire(waitCtx, keys...)
 	if err != nil {
+		// Only our own wait timer may have run out: it can expire before
+		// Acquire looks at a free key when this goroutine is descheduled
+		// for longer than LockWait on a loaded VM (see H-01). Then take
+		// the free lock as the no-wait path does; a held one, or a caller
+		// whose context ended, is still refused.
+		if parent.Err() == nil {
+			if release, ok := e.locks.TryAcquireContext(parent, keys...); ok {
+				return release, nil
+			}
+		}
 		return nil, errorf(Aborted, "operation pending on %v%s", keys, e.pending(keys, time.Since(start)))
 	}
 	return release, nil

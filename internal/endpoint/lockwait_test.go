@@ -37,6 +37,24 @@ func TestLockRefusalNamesTheHolder(t *testing.T) {
 	}
 }
 
+// An expired wait timer does not refuse a free lock. The wait's own timeout
+// can run out before Acquire looks at the key (a goroutine descheduled for
+// longer than LockWait between WithTimeout and Acquire on a loaded VM), and
+// only the caller's own context ending may refuse it. A held lock is still
+// Aborted.
+func TestExpiredWaitStillTakesAFreeLock(t *testing.T) {
+	t.Parallel()
+	ep, _ := simEndpoint(t, Config{LockWait: time.Nanosecond})
+	release, err := ep.lock(context.Background(), "vol:a")
+	if err != nil {
+		t.Fatalf("free lock after its wait expired: %v", err)
+	}
+	defer release()
+	if _, err := ep.lock(context.Background(), "vol:a"); CodeOf(err) != Aborted {
+		t.Fatalf("held lock: %v", err)
+	}
+}
+
 // H-01: with less than lockMargin left before the caller's deadline there
 // is no time to wait, but a free lock is still taken: only a held one is
 // Aborted. Before, WithTimeout(0) refused even an uncontended lock.
