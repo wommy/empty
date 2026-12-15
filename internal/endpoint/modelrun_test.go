@@ -423,7 +423,9 @@ type knownOpen struct {
 }
 
 var knownOpens = []knownOpen{
-	{id: "GAP-RECRACE", row: "OWN-15", expires: "2026-12-15",
+	// Renewed 2026-12-15 (was 2026-12-15): closing this model gap is new
+	// work, paused by the owner; the nightly still checks the mask bites.
+	{id: "GAP-RECRACE", row: "OWN-15", expires: "2027-01-15",
 		why: "model gap: a race inside one reconcile group is not interleaved (DeleteVolume's is)",
 		match: func(m *Model, st Step) (bool, bool) {
 			return false, st.Op == "Reconcile" && st.Fault.Kind == race && st.Fault.Race.Op == "adm.snapshot"
