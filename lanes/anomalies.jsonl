@@ -107,3 +107,4 @@
 {"t":"2026-12-07T14:00Z","id":"A-etab-exptoken-512","status":"fix pushed 516a576 (dormant lines: serves skips, grants count; also converts dash-client break)"}
 {"t":"2026-12-07T13:35Z","id":"A-etab-exptoken-512","status":"resolved; PR CI green on 516a576"}
 {"t":"2026-12-08T14:50Z","id":"A-lock-wait-timer-preempt","sev":"low","what":"real-zfs-full: uncontended lock refused when goroutine descheduled past LockWait before Acquire","run":48080664330,"status":"fix pushed 3179d1f"}
+{"t":"2026-12-08T14:29Z","id":"A-lock-wait-timer-preempt","status":"resolved; PR CI green on 3179d1f"}
